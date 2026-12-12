@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "APPROVAL_HOOK_TIMEOUT_MS=315000 node /root/serverControl/dist/hook.js",
+        "timeout": 330,
+        "failClosed": true
+      }
+    ]
+  }
+}
