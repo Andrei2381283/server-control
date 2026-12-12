@@ -97,13 +97,9 @@ npm start
 
 ## Обязательная настройка подтверждений Cursor
 
-Cursor SDK читает hooks из `~/.cursor/hooks.json`, если `settingSources` содержит `user`. При `USED_PROVIDER=cursor` сборка и запуск на Linux добавляют hook в `~/.cursor/hooks.json` текущего пользователя. Запускайте бота под пользователем сервиса, у которого есть права обновить файл hooks.
+Cursor SDK читает hooks из `~/.cursor/hooks.json`, если `settingSources` содержит `user`. Бот устанавливает hook при запуске на Linux только в режиме `USED_PROVIDER=cursor`. Запускайте бота под пользователем сервиса, у которого есть права обновить файл hooks.
 
-```bash
-npm run build
-```
-
-Hook запускает текущий `dist/hook.js`, отправляет запрос только в `127.0.0.1:8787` и ждёт кнопки «Принять» или «Отклонить» в Telegram. Для нестандартного пути задайте `CURSOR_HOOKS_FILE=/путь/hooks.json` перед `npm run build`.
+Hook запускает текущий `dist/hook.js`, отправляет запрос только в `127.0.0.1:8787` и ждёт кнопки «Принять» или «Отклонить» в Telegram. Для нестандартного пути задайте `CURSOR_HOOKS_FILE=/путь/hooks.json` в окружении бота перед запуском.
 
 Проверка конфигурации:
 

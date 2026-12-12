@@ -7,7 +7,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/install-cursor-hook.mjs",
+    "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "codex:login": "node dist/codex-login.js",
     "dev": "tsx watch src/index.ts",
