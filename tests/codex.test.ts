@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApprovalBroker } from "../src/approval.js";
 import { TelegramGateway } from "../src/bot.js";
 import { CodexSession } from "../src/codex-session.js";
-import { codexEnv, safeCodexError } from "../src/codex-process.js";
+import { codexCommand, codexEnv, safeCodexError } from "../src/codex-process.js";
 import { loadConfig } from "../src/config.js";
 import { Logger } from "../src/logger.js";
 import { Store } from "../src/store.js";
@@ -66,7 +66,17 @@ describe("provider configuration", () => {
     expect(() => loadConfig(common)).toThrow(/CURSOR_API_KEY/);
     expect(() => loadConfig({ ...common, USED_PROVIDER: "other" })).toThrow(/USED_PROVIDER/);
     expect(loadConfig({ ...common, USED_PROVIDER: "codex", CURSOR_OPTIMIZE_FOR: "invalid", CODEX_MODEL: " " }))
-      .toMatchObject({ provider: "codex", codexBin: "codex", codexModel: undefined });
+      .toMatchObject({ provider: "codex", codexBin: undefined, codexModel: undefined });
+  });
+
+  it("uses the project CLI unless CODEX_BIN explicitly selects another executable", () => {
+    const config = loadConfig({ ...common, USED_PROVIDER: "codex", CODEX_BIN: " " });
+    if (config.provider !== "codex") throw new Error("Expected Codex mode");
+    const launch = codexCommand(config, "app-server");
+    expect(launch.executable).toMatch(/@openai[/\\]codex-[^/\\]+[/\\]vendor[/\\][^/\\]+[/\\]bin[/\\]codex(?:\.exe)?$/);
+    expect(launch.args.at(-1)).toBe("app-server");
+    const override = codexCommand({ ...config, codexBin: "custom-codex" }, "app-server");
+    expect(override).toEqual({ executable: "custom-codex", args: ["-c", 'forced_login_method="chatgpt"', "app-server"] });
   });
 
   it("sets a single proxy for the child process and redacts its credentials", () => {

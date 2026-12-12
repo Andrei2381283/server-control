@@ -50,7 +50,7 @@ export type CursorConfig = CommonConfig & Readonly<{
 }>;
 export type CodexConfig = CommonConfig & Readonly<{
   provider: "codex";
-  codexBin: string;
+  codexBin?: string;
   codexModel?: string;
 }>;
 export type Config = CursorConfig | CodexConfig;
@@ -79,5 +79,5 @@ export function loadConfig(env = process.env): Config {
     };
   }
   const codex = codexSchema.parse(env);
-  return { ...common, provider, codexBin: codex.CODEX_BIN || "codex", codexModel: codex.CODEX_MODEL || undefined };
+  return { ...common, provider, codexBin: codex.CODEX_BIN || undefined, codexModel: codex.CODEX_MODEL || undefined };
 }

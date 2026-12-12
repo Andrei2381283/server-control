@@ -35,13 +35,13 @@ AGENT_CWD=/srv/project
 TELEGRAM_HTTP_PROXY=
 ```
 
-Для Codex установите [Codex CLI](https://learn.chatgpt.com/docs/cli) на сервер и проверьте `codex --version` под пользователем сервиса. Пример настройки с прокси:
+В режиме Codex бот использует [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), который устанавливается вместе с зависимостями проекта через `npm ci`. Чтобы проверить версию, выполните `npm exec --offline -- codex --version` из каталога проекта. Пример настройки с прокси:
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_ALLOWED_USER_ID=123456789
 USED_PROVIDER=codex
-CODEX_BIN=codex
+CODEX_BIN=
 CODEX_MODEL=
 AGENT_CWD=/srv/project
 TELEGRAM_HTTP_PROXY=http://user:password@proxy.example:3128
@@ -63,7 +63,7 @@ npm start
 | Переменная | Значение по умолчанию | Назначение |
 | --- | --- | --- |
 | `USED_PROVIDER` | `cursor` | `cursor` или `codex`. Выбирает провайдера при запуске. |
-| `CODEX_BIN` | `codex` | Имя команды в `PATH` или путь к исполняемому файлу Codex CLI. |
+| `CODEX_BIN` | Пусто | Пустое значение использует CLI из зависимостей проекта. Укажите имя команды из `PATH` или абсолютный путь, если нужен отдельный CLI. |
 | `CODEX_MODEL` | Пусто | ID модели Codex. Пустое значение использует модель из конфигурации Codex. |
 | `CURSOR_API_KEY` | — | Ключ API. Требуется в режиме Cursor. |
 | `CURSOR_MODEL` | `auto-smart` | ID модели Cursor. |

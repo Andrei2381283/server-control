@@ -1,7 +1,14 @@
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type { CodexConfig } from "./config.js";
 
 const proxyNames = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"];
 const privateNames = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_HTTP_PROXY", "CURSOR_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+const codexTargets: Record<string, string> = {
+  linux: "unknown-linux-musl",
+  darwin: "apple-darwin",
+  win32: "pc-windows-msvc",
+};
 
 export function codexEnv(proxy?: string, source = process.env): NodeJS.ProcessEnv {
   const env = Object.fromEntries(Object.entries(source).filter(([name]) => {
@@ -19,12 +26,32 @@ export function codexEnv(proxy?: string, source = process.env): NodeJS.ProcessEn
   return env;
 }
 
-export function codexArgs(config: CodexConfig, ...command: string[]): string[] {
-  return [
+export function codexCommand(config: CodexConfig, ...command: string[]): { executable: string; args: string[] } {
+  const args = [
     "-c", 'forced_login_method="chatgpt"',
     ...(config.telegramHttpProxy ? ["-c", "features.respect_system_proxy=false"] : []),
     ...command,
   ];
+  if (config.codexBin) return { executable: config.codexBin, args };
+
+  // Resolve the native binary from the pinned npm package. Starting it directly
+  // keeps shutdown tied to the app-server process on Windows as well as Linux.
+  const { platform, arch } = process;
+  const target = codexTargets[platform];
+  if (!target || (arch !== "x64" && arch !== "arm64")) {
+    throw new Error("На этой платформе укажите путь к Codex CLI через CODEX_BIN.");
+  }
+  const packageName = "@openai/codex-" + platform + "-" + arch;
+  let manifest: string;
+  const require = createRequire(import.meta.resolve("@openai/codex/package.json"));
+  try {
+    manifest = require.resolve(packageName + "/package.json");
+  } catch {
+    throw new Error("Пакет Codex CLI для этой платформы отсутствует. Выполните npm ci --include=optional или задайте CODEX_BIN.");
+  }
+  const triple = (arch === "x64" ? "x86_64" : "aarch64") + "-" + target;
+  const binary = platform === "win32" ? "codex.exe" : "codex";
+  return { executable: join(dirname(manifest), "vendor", triple, "bin", binary), args };
 }
 
 export function safeCodexError(value: unknown, proxy?: string): string {

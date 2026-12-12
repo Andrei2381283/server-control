@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { CodexConfig } from "./config.js";
-import { codexArgs, codexEnv } from "./codex-process.js";
+import { codexCommand, codexEnv } from "./codex-process.js";
 
 export type RpcId = string | number;
 export type RpcObject = Record<string, unknown>;
@@ -39,7 +39,8 @@ export class CodexRpc {
     private readonly onMessage: (method: string, params: RpcObject, id?: RpcId) => void,
     private readonly onClose: (error: Error) => void,
   ) {
-    this.child = spawn(config.codexBin, codexArgs(config, "app-server"), {
+    const { executable, args } = codexCommand(config, "app-server");
+    this.child = spawn(executable, args, {
       cwd: config.agentCwd,
       env: codexEnv(config.telegramHttpProxy),
       stdio: "pipe",

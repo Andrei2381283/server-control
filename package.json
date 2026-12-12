@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@cursor/sdk": "^1.4.2",
+    "@openai/codex": "0.177.4",
     "diff": "^8.0.2",
     "dotenv": "^17.2.3",
     "grammy": "^1.38.2",

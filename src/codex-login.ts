@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { loadConfig } from "./config.js";
-import { codexArgs, codexEnv, safeCodexError } from "./codex-process.js";
+import { codexCommand, codexEnv, safeCodexError } from "./codex-process.js";
 
 const config = loadConfig();
 if (config.provider !== "codex") {
   console.error("Укажите USED_PROVIDER=codex в .env.");
   process.exitCode = 1;
 } else {
-  const child = spawn(config.codexBin, codexArgs(config, "login", "--device-auth"), {
+  const { executable, args } = codexCommand(config, "login", "--device-auth");
+  const child = spawn(executable, args, {
     cwd: config.agentCwd,
     env: codexEnv(config.telegramHttpProxy),
     stdio: ["inherit", "inherit", "pipe"],
