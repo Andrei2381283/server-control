@@ -1,5 +1,6 @@
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import type { ApprovalDetails } from "./approval.js";
 import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
 
@@ -11,11 +12,13 @@ export type BotHandlers = {
   onNewSession: (chatId: number) => Promise<void>;
   onStatus: (chatId: number) => Promise<void>;
   onCancel: (chatId: number) => Promise<void>;
+  getApprovalDetails: (id: string, chatId: number) => ApprovalDetails | undefined;
   onApproval: (id: string, allowed: boolean) => Promise<boolean>;
 };
 
 export class TelegramGateway {
   public readonly bot: Bot;
+  private readonly sendingApprovalDetails = new Set<string>();
 
   public constructor(
     private readonly config: Config,
@@ -72,6 +75,31 @@ export class TelegramGateway {
     this.bot.command("cancel", (ctx) => {
       void this.runUpdate("cancel", () => handlers.onCancel(ctx.chat.id));
     });
+    this.bot.callbackQuery(/^approval:more:([a-zA-Z0-9-]+)$/, (ctx) => {
+      void this.runUpdate("approval details", async () => {
+        const [, id] = ctx.match;
+        const chatId = ctx.chat!.id;
+        const details = handlers.getApprovalDetails(id, chatId);
+        if (!details) {
+          await ctx.answerCallbackQuery({ text: "Запрос уже закрыт или истёк" });
+          return;
+        }
+        if (this.sendingApprovalDetails.has(id)) {
+          await ctx.answerCallbackQuery({ text: "Продолжение уже отправляется" });
+          return;
+        }
+        this.sendingApprovalDetails.add(id);
+        try {
+          await ctx.answerCallbackQuery({ text: "Отправляю продолжение" });
+          const parts = this.approvalParts(details.command, details.cwd);
+          for (let index = 1; index < parts.length; index += 1) {
+            await this.sendApprovalPart(chatId, `Подтверждение • часть ${index + 1} из ${parts.length}\n\n`, parts[index]!);
+          }
+        } finally {
+          this.sendingApprovalDetails.delete(id);
+        }
+      });
+    });
     this.bot.callbackQuery(/^approval:(allow|deny):([a-zA-Z0-9-]+)$/, (ctx) => {
       void this.runUpdate("approval callback", async () => {
         const [, decision, id] = ctx.match;
@@ -124,22 +152,50 @@ export class TelegramGateway {
 
   public async sendApproval(chatId: number, id: string, command: string, cwd: string): Promise<void> {
     const heading = this.config.provider === "codex" ? "Требуется подтверждение Codex" : "Требуется подтверждение команды";
-    const body = `${heading}\n\ncwd: <code>${escapeHtml(cwd)}</code>\n<pre>${escapeHtml(command)}</pre>`;
-    if (heading.length + cwd.length + command.length + 50 > 4096) {
-      await this.sendText(chatId, "Запрос подтверждения слишком длинный для Telegram. Действие отклонено.");
-      throw new Error("Approval preview exceeds Telegram limit");
-    }
+    const parts = this.approvalParts(command, cwd);
     const keyboard = new InlineKeyboard()
       .text("Принять", `approval:allow:${id}`)
       .text("Отклонить", `approval:deny:${id}`);
-    await this.retry("sendApproval", () => this.bot.api.sendMessage(chatId, body, { parse_mode: "HTML", reply_markup: keyboard }));
+    let prefix = `${heading}\n\n`;
+    if (parts.length > 1) {
+      keyboard.row().text("Показать полностью", `approval:more:${id}`);
+      prefix += `Часть 1 из ${parts.length}. Посмотрите продолжение перед подтверждением.\n\n`;
+    }
+    await this.sendApprovalPart(chatId, prefix, parts[0]!, keyboard);
+  }
+
+  private approvalParts(command: string, cwd: string): string[] {
+    const text = `cwd: ${cwd}\n${command}`;
+    // Reserve room for the header, part number, and the decision added by editMessageText.
+    const limit = this.config.telegramTextLimit - 128;
+    const parts: string[] = [];
+    for (let start = 0; start < text.length;) {
+      let end = Math.min(start + limit, text.length);
+      if (end < text.length) {
+        const last = text.charCodeAt(end - 1);
+        if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+      }
+      parts.push(text.slice(start, end));
+      start = end;
+    }
+    return parts;
+  }
+
+  private async sendApprovalPart(chatId: number, prefix: string, part: string, keyboard?: InlineKeyboard): Promise<void> {
+    await this.retry("send approval part", () => this.bot.api.sendMessage(chatId, prefix + part, {
+      entities: [{ type: "pre", offset: prefix.length, length: part.length }],
+      reply_markup: keyboard,
+    }));
   }
 
   public async sendLogin(chatId: number, url: string, code: string): Promise<number> {
-    const keyboard = new InlineKeyboard().url("Войти в ChatGPT", url);
+    const keyboard = new InlineKeyboard()
+      .url("Войти в ChatGPT", url)
+      .row()
+      .copyText("Скопировать код", code);
     const message = await this.bot.api.sendMessage(chatId,
       `Для подключения Codex откройте ссылку и введите одноразовый код <code>${escapeHtml(code)}</code>. Не отправляйте код в чат.`,
-      { parse_mode: "HTML", reply_markup: keyboard, protect_content: true }, telegramDeadline(10_000));
+      { parse_mode: "HTML", reply_markup: keyboard }, telegramDeadline(10_000));
     return message.message_id;
   }
 

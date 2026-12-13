@@ -4,7 +4,10 @@ import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
 import type { Store } from "./store.js";
 
-type PendingApproval = {
+export type ApprovalDetails = { readonly command: string; readonly cwd: string };
+
+type PendingApproval = ApprovalDetails & {
+  readonly chatId: number;
   readonly finish: (allowed: boolean) => void;
   readonly timer: NodeJS.Timeout;
 };
@@ -54,6 +57,11 @@ export class ApprovalBroker {
     return true;
   }
 
+  public getPendingDetails(id: string, chatId: number): ApprovalDetails | undefined {
+    const pending = this.pending.get(id);
+    if (pending?.chatId === chatId) return { command: pending.command, cwd: pending.cwd };
+  }
+
   public denyAll(): void {
     for (const id of this.pending.keys()) this.decide(id, false);
   }
@@ -98,6 +106,9 @@ export class ApprovalBroker {
     const abort = () => this.decide(id, false);
     const result = new Promise<boolean>((resolve) => {
       const pending: PendingApproval = {
+        chatId,
+        command,
+        cwd,
         timer: setTimeout(() => pending.finish(false), this.config.approvalTimeoutMs),
         finish: (allowed: boolean) => {
           if (!this.pending.has(id)) return;

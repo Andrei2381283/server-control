@@ -192,6 +192,7 @@ it("blocks login callbacks from unauthorized senders and non-private chats", asy
     onNewSession: async () => {},
     onStatus: async () => {},
     onCancel: async () => {},
+    getApprovalDetails: () => undefined,
     onApproval: async () => false,
   }).bot;
   bot.botInfo = {

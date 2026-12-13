@@ -88,6 +88,7 @@ telegram = new TelegramGateway(config, logger, {
       await telegram.sendText(chatId, "Не удалось отменить задачу: " + String(error));
     }
   },
+  getApprovalDetails: (id, chatId) => broker.getPendingDetails(id, chatId),
   async onApproval(id, allowed) {
     return broker.decide(id, allowed);
   },
