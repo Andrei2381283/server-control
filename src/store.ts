@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname } from "node:path";
 import type { Provider } from "./config.js";
+import type { CodexModelChoice } from "./codex-model.js";
 
 export type PersistedSession = {
   readonly agentId: string;
@@ -29,6 +30,11 @@ export class Store {
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         chat_id INTEGER NOT NULL,
         message_id INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS codex_settings (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        model TEXT NOT NULL,
+        effort TEXT NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS pending_approval (
         id TEXT PRIMARY KEY,
@@ -75,6 +81,18 @@ export class Store {
 
   public clearSession(provider: Provider): void {
     this.db.prepare("DELETE FROM provider_session WHERE provider = ?").run(provider);
+  }
+
+  public getCodexModel(): CodexModelChoice | undefined {
+    return this.db.prepare("SELECT model, effort FROM codex_settings WHERE singleton = 1").get() as
+      CodexModelChoice | undefined;
+  }
+
+  public saveCodexModel({ model, effort }: CodexModelChoice): void {
+    this.db.prepare(`
+      INSERT INTO codex_settings(singleton, model, effort) VALUES(1, ?, ?)
+      ON CONFLICT(singleton) DO UPDATE SET model = excluded.model, effort = excluded.effort
+    `).run(model, effort);
   }
 
   public getAuthorizedChat(): number | undefined {

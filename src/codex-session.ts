@@ -1,6 +1,7 @@
 import { createTwoFilesPatch } from "diff";
 import type { ApprovalBroker } from "./approval.js";
 import { CodexAuth, type LoginOutput } from "./codex-auth.js";
+import { codexEfforts, formatCodexModel, type CodexModel, type CodexModelChoice } from "./codex-model.js";
 import { safeCodexError } from "./codex-process.js";
 import { CodexRpc, record, RpcError, string, type RpcId, type RpcObject } from "./codex-rpc.js";
 import type { CodexConfig } from "./config.js";
@@ -58,9 +59,52 @@ export class CodexSession implements AgentSession {
     const thread = saved?.chatId === this.config.allowedUserId ? saved.agentId : undefined;
     return [
       "Codex: " + (this.connection?.auth.status ?? "CLI не подключён") + ".",
+      formatCodexModel(this.modelSettings),
       thread ? "Сессия: " + thread : "Сессия ещё не создана.",
       this.work ? "Выполняется задача." : "Нет активной задачи.",
     ].join("\n");
+  }
+
+  public get modelSettings(): Partial<CodexModelChoice> {
+    return this.store.getCodexModel() ?? { model: this.config.codexModel };
+  }
+
+  public async listModels(chatId: number): Promise<CodexModel[] | undefined> {
+    let conn: Connection | undefined;
+    try {
+      conn = await this.connect();
+      if (!await conn.auth.check(chatId)) return undefined;
+      const models = new Map<string, CodexModel>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await conn.rpc.request("model/list", { cursor, limit: 50, includeHidden: false });
+        if (!Array.isArray(page.data)) throw new Error("Codex вернул некорректный список моделей.");
+        for (const value of page.data) {
+          const entry = record(value);
+          const model = string(entry.model);
+          if (!model || entry.hidden === true) continue;
+          const available = Array.isArray(entry.supportedReasoningEfforts)
+            ? entry.supportedReasoningEfforts.map((option) => record(option).reasoningEffort)
+            : [];
+          models.set(model, {
+            model,
+            displayName: string(entry.displayName) ?? model,
+            efforts: codexEfforts.filter((effort) => available.includes(effort)),
+          });
+        }
+        cursor = string(page.nextCursor);
+        if (cursor && seenCursors.has(cursor)) throw new Error("Codex повторил страницу списка моделей.");
+        if (cursor) seenCursors.add(cursor);
+      } while (cursor);
+      return [...models.values()];
+    } catch (error) {
+      if (conn && isAuthError(error)) {
+        await conn.auth.reauthenticate(chatId);
+        return undefined;
+      }
+      throw new Error(this.errorText(error));
+    }
   }
 
   public async login(chatId = this.chatId, reportReady = false): Promise<void> {
@@ -126,16 +170,18 @@ export class CodexSession implements AgentSession {
     const stopTyping = this.turnOutput.startTyping();
     let conn: Connection | undefined;
     try {
+      const settings = this.store.getCodexModel();
       conn = await this.connect();
       if (work.abort.signal.aborted) return;
       const signedIn = await conn.auth.check(chatId);
       if (!signedIn || work.abort.signal.aborted) return;
-      const threadId = await this.getThread(conn, chatId);
+      const threadId = await this.getThread(conn, chatId, settings?.model ?? this.config.codexModel);
       if (work.abort.signal.aborted) return;
       const turn = createTurn(threadId);
       work.turn = turn;
       const started = await conn.rpc.request("turn/start", {
         threadId, input: [{ type: "text", text: withTelegramFormattingInstruction(text) }],
+        ...settings,
       });
       turn.turnId ??= string(record(started.turn).id);
       if (!turn.turnId) {
@@ -204,11 +250,11 @@ export class CodexSession implements AgentSession {
     return this.connecting;
   }
 
-  private async getThread(conn: Connection, chatId: number): Promise<string> {
+  private async getThread(conn: Connection, chatId: number, model?: string): Promise<string> {
     if (conn.threadId) return conn.threadId;
     const saved = this.store.getSession("codex");
     const previous = saved?.chatId === chatId ? saved.agentId : undefined;
-    const options = { cwd: this.config.agentCwd, model: this.config.codexModel };
+    const options = { cwd: this.config.agentCwd, model };
     let result: RpcObject;
     try {
       result = previous

@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import type { ApprovalDetails } from "./approval.js";
+import { codexEffortLabels, formatCodexModel, type CodexEffort, type CodexModel, type CodexModelChoice } from "./codex-model.js";
 import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
 
@@ -8,6 +10,11 @@ export type BotHandlers = {
   onAuthorizedChat?: (chatId: number) => void;
   onStart?: (chatId: number) => Promise<void>;
   onLogin?: (chatId: number) => Promise<void>;
+  codexModels?: {
+    list(chatId: number): Promise<CodexModel[] | undefined>;
+    current(): Partial<CodexModelChoice>;
+    save(choice: CodexModelChoice): void;
+  };
   onPrompt: (chatId: number, text: string) => Promise<void>;
   onNewSession: (chatId: number) => Promise<void>;
   onStatus: (chatId: number) => Promise<void>;
@@ -16,9 +23,19 @@ export type BotHandlers = {
   onApproval: (id: string, allowed: boolean) => Promise<boolean>;
 };
 
+type ModelMenu = {
+  id: string;
+  chatId: number;
+  messageId?: number;
+  models: readonly CodexModel[];
+  expanded?: number;
+  busy?: boolean;
+};
+
 export class TelegramGateway {
   public readonly bot: Bot;
   private readonly sendingApprovalDetails = new Set<string>();
+  private modelMenu?: ModelMenu;
 
   public constructor(
     private readonly config: Config,
@@ -50,8 +67,8 @@ export class TelegramGateway {
 
     this.bot.command("start", async (ctx) => {
       const name = config.provider === "codex" ? "Codex" : "Cursor";
-      const login = config.provider === "codex" ? "\n/login — вход в ChatGPT" : "";
-      await this.retry("start reply", () => ctx.reply(name + " Agent. Отправьте задачу текстом.\n/new — новая сессия\n/status — состояние\n/cancel — отменить текущую задачу" + login));
+      const codexCommands = config.provider === "codex" ? "\n/login — вход в ChatGPT\n/model — выбрать модель и Effort" : "";
+      await this.retry("start reply", () => ctx.reply(name + " Agent. Отправьте задачу текстом.\n/new — новая сессия\n/status — состояние\n/cancel — отменить текущую задачу" + codexCommands));
       void this.runUpdate("start check", async () => { await handlers.onStart?.(ctx.chat.id); });
     });
     if (handlers.onLogin) {
@@ -71,6 +88,14 @@ export class TelegramGateway {
     });
     this.bot.command("status", (ctx) => {
       void this.runUpdate("status", () => handlers.onStatus(ctx.chat.id));
+    });
+    const models = handlers.codexModels;
+    this.bot.command("model", (ctx) => {
+      void this.runUpdate("model menu", () => this.openModelMenu(ctx.chat.id, models));
+    });
+    this.bot.callbackQuery(/^codex:model:([\da-f-]+):(\d+)(?::(low|medium|high|xhigh))?$/, (ctx) => {
+      const [, id, index, effort] = ctx.match;
+      void this.runUpdate("model callback", () => this.handleModelCallback(ctx, id!, Number(index), effort as CodexEffort | undefined, models));
     });
     this.bot.command("cancel", (ctx) => {
       void this.runUpdate("cancel", () => handlers.onCancel(ctx.chat.id));
@@ -130,6 +155,102 @@ export class TelegramGateway {
 
   public async stop(): Promise<void> {
     await this.bot.stop();
+  }
+
+  private async openModelMenu(chatId: number, handlers: BotHandlers["codexModels"]): Promise<void> {
+    if (!handlers) {
+      await this.sendText(chatId, "Команда /model доступна в режиме Codex.");
+      return;
+    }
+    const menu: ModelMenu = { id: randomUUID(), chatId, models: [] };
+    this.modelMenu = menu;
+    const models = await this.loadModels(chatId, handlers);
+    if (!models || this.modelMenu !== menu) return;
+    if (!models.length) {
+      await this.sendText(chatId, "Codex не вернул доступных моделей.");
+      return;
+    }
+    menu.models = models;
+    const current = handlers.current();
+    const message = await this.bot.api.sendMessage(chatId, modelMenuText(current), {
+      reply_markup: modelKeyboard(menu, current.model),
+    }, telegramDeadline(10_000));
+    menu.messageId = message.message_id;
+  }
+
+  private async handleModelCallback(
+    ctx: Context,
+    id: string,
+    index: number,
+    effort: CodexEffort | undefined,
+    handlers: BotHandlers["codexModels"],
+  ): Promise<void> {
+    const menu = this.modelMenu;
+    const model = menu?.models[index];
+    if (!handlers || !menu || !model || menu.id !== id || menu.chatId !== ctx.chat?.id
+      || menu.messageId !== ctx.callbackQuery?.message?.message_id
+      || (effort && (index !== menu.expanded || !model.efforts.includes(effort)))) {
+      await ctx.answerCallbackQuery({ text: "Этот выбор устарел. Откройте /model." });
+      return;
+    }
+    if (menu.busy) {
+      await ctx.answerCallbackQuery({ text: "Выбор уже обрабатывается." });
+      return;
+    }
+    if (!model.efforts.length) {
+      await ctx.answerCallbackQuery({ text: "Для этой модели нет поддерживаемых уровней Effort." });
+      return;
+    }
+    menu.busy = true;
+    try {
+      await ctx.answerCallbackQuery();
+      if (this.modelMenu !== menu) return;
+      if (effort === undefined) {
+        const current = handlers.current();
+        await ctx.editMessageText(modelMenuText(current, model.displayName), {
+          reply_markup: modelKeyboard(menu, current.model, index),
+        }, telegramDeadline(10_000));
+        menu.expanded = index;
+        return;
+      }
+
+      const models = await this.loadModels(menu.chatId, handlers);
+      if (!models || this.modelMenu !== menu) return;
+      const available = models.find((entry) => entry.model === model.model);
+      if (!available?.efforts.includes(effort)) {
+        await this.sendText(menu.chatId, "Модель или уровень Effort больше недоступны. Откройте /model, чтобы обновить список.");
+        return;
+      }
+      try {
+        handlers.save({ model: model.model, effort });
+      } catch (error) {
+        this.logger.error("Could not save Codex model", { error: String(error) });
+        await this.sendText(menu.chatId, "Не удалось сохранить настройки Codex. Попробуйте ещё раз.");
+        return;
+      }
+      this.modelMenu = undefined;
+      const confirmation = `Настройки Codex сохранены.\n\nМодель — ${available.displayName}\nEffort — ${codexEffortLabels[effort]}\n\nВыбор применится со следующего запроса.`;
+      try {
+        await ctx.editMessageText(confirmation, { reply_markup: { inline_keyboard: [] } }, telegramDeadline(10_000));
+      } catch {
+        await this.sendText(menu.chatId, confirmation);
+      }
+    } finally {
+      menu.busy = false;
+    }
+  }
+
+  private async loadModels(
+    chatId: number,
+    handlers: NonNullable<BotHandlers["codexModels"]>,
+  ): Promise<CodexModel[] | undefined> {
+    try {
+      return await handlers.list(chatId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.sendText(chatId, "Не удалось получить список моделей Codex. " + message);
+      return undefined;
+    }
   }
 
   public async sendText(chatId: number, text: string, options?: { parseMode?: "HTML" | "Markdown" | "MarkdownV2" }): Promise<void> {
@@ -258,6 +379,27 @@ function escapeHtml(value: string): string {
     "\"": "&quot;",
     "'": "&#39;",
   })[character]!);
+}
+
+function modelMenuText(current: Partial<CodexModelChoice>, expanded?: string): string {
+  const heading = expanded ? `Выберите Effort для ${expanded}` : "Выберите модель Codex";
+  return heading + "\n\n" + formatCodexModel(current);
+}
+
+function modelKeyboard(menu: ModelMenu, currentModel?: string, expanded?: number): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  for (const [index, model] of menu.models.entries()) {
+    if (index > 0) keyboard.row();
+    const action = `codex:model:${menu.id}:${index}`;
+    if (index === expanded) {
+      for (const effort of model.efforts) {
+        keyboard.text(codexEffortLabels[effort], `${action}:${effort}`).success();
+      }
+    } else {
+      keyboard.text((model.model === currentModel ? "✓ " : "") + model.displayName, action);
+    }
+  }
+  return keyboard;
 }
 
 function loginKeyboard(retry: boolean): InlineKeyboard {

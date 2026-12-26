@@ -65,6 +65,11 @@ telegram = new TelegramGateway(config, logger, {
   onAuthorizedChat: (chatId) => store.saveAuthorizedChat(chatId),
   onStart: codex ? (chatId) => codex.login(chatId) : undefined,
   onLogin: codex ? (chatId) => codex.login(chatId, true) : undefined,
+  codexModels: codex ? {
+    list: (chatId) => codex.listModels(chatId),
+    current: () => codex.modelSettings,
+    save: (choice) => store.saveCodexModel(choice),
+  } : undefined,
   async onPrompt(chatId, text) {
     await session.prompt(chatId, text);
   },

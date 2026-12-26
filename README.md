@@ -85,7 +85,11 @@ npm start
 | Cursor | `auto-smart` | Автоматический выбор модели при доступном Cursor Router |
 | Cursor | `composer-2` | Модель Composer из примера локального агента в README пакета SDK |
 
-Для Codex откройте `/model` в интерактивном CLI под аккаунтом сервиса или вызовите `model/list` через App Server. Смотрите [каталог Codex](https://learn.chatgpt.com/docs/models). Для Cursor используйте `Cursor.models.list()` с ключом вашего SDK. В установленном Cursor CLI доступен `agent models`, показывающий модели аккаунта CLI. Смотрите [описание Cursor SDK](https://cursor.com/docs/api/sdk/typescript) и [справку Cursor CLI](https://cursor.com/changelog/cli-jan-08-2026).
+В режиме Codex отправьте боту `/model`. Список моделей загружается для ChatGPT-аккаунта сервиса через App Server с текущими настройками прокси. Нажмите модель и выберите один из доступных уровней **Low**, **Medium**, **High** или **XHigh**. Пока уровень не выбран, действуют предыдущие настройки.
+
+Бот сохраняет выбор в SQLite и применяет его со следующей задачи в том же диалоге. Настройки сохраняются после `/new` и перезапуска. Выбор в Telegram имеет приоритет над `CODEX_MODEL` из `.env`. Если модель в Telegram ещё не выбрана и `CODEX_MODEL` пуст, действуют настройки Codex CLI. Смотрите [каталог Codex](https://learn.chatgpt.com/docs/models).
+
+Для Cursor используйте `Cursor.models.list()` с ключом вашего SDK. В установленном Cursor CLI доступен `agent models`, показывающий модели аккаунта CLI. Смотрите [описание Cursor SDK](https://cursor.com/docs/api/sdk/typescript) и [справку Cursor CLI](https://cursor.com/changelog/cli-jan-08-2026).
 
 ## Вход в ChatGPT для Codex
 
@@ -112,9 +116,10 @@ echo '{"command":"id","cwd":"/"}' | node /opt/telegram-cursor-agent/dist/hook.js
 ## Telegram-команды
 
 - `/new` — создать пустую сессию выбранного провайдера.
-- `/status` — показать ID и состояние сессии.
+- `/status` — показать ID и состояние сессии, а для Codex также настройки модели и Effort.
 - `/cancel` — отменить текущую задачу.
 - `/login` — проверить вход в ChatGPT и получить код при необходимости. Доступна в режиме Codex.
+- `/model` — выбрать модель и Effort в режиме Codex.
 - Любое текстовое сообщение — следующая задача агента.
 
 Ответы длиннее Telegram-лимита разрезаются на несколько сообщений. Диффы приходят в блоках `diff`; при большом диффе первая часть отправляется сообщением, полный вариант — как файл `.diff`.

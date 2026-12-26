@@ -9,6 +9,8 @@ let turnId;
 let turnCount = 0;
 let recovering = false;
 let approvalId;
+let threadMethod;
+let threadModel;
 
 function complete(status, error) {
   emit("turn/completed", { threadId, turn: { id: turnId, status, error } });
@@ -33,6 +35,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       loggedIn = success;
       emit("account/login/completed", { loginId, success });
     }, 350);
+  } else if (method === "model/list") {
+    const model = (id, efforts) => ({
+      id: "picker-" + id, model: id, displayName: "Model " + id,
+      supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })),
+    });
+    if (params.includeHidden !== false) throw new Error("Expected a visible model list");
+    if (params.cursor === "next") reply({ data: [model("second", ["medium", "xhigh"])], nextCursor: null });
+    else reply({ data: [model("first", ["low", "medium", "high", "xhigh", "max"])], nextCursor: "next" });
   } else if (method === "account/login/cancel" || method === "thread/unsubscribe") reply({});
   else if (method === "thread/start" || method === "thread/resume") {
     if (params.model === "inaccessible-model") {
@@ -40,6 +50,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     const savedThreadId = params.threadId ?? "test-thread";
+    threadMethod = method;
+    threadModel = params.model;
     reply({ thread: { id: savedThreadId } });
   } else if (method === "turn/start") {
     threadId = params.threadId;
@@ -74,7 +86,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     emit("item/completed", { threadId, turnId: "old-turn", item: { ...change, id: "old" } });
     emit("item/completed", { threadId, turnId, item: change });
     emit("item/completed", { threadId, turnId, item: change });
-    emit("item/completed", { threadId, turnId, item: { id: "answer", type: "agentMessage", phase: "final_answer", text: "Done" } });
+    const answer = text.startsWith("Settings")
+      ? JSON.stringify({ threadId, threadMethod, threadModel, model: params.model, effort: params.effort })
+      : "Done";
+    emit("item/completed", { threadId, turnId, item: { id: "answer", type: "agentMessage", phase: "final_answer", text: answer } });
     complete("completed");
   } else if (method === "turn/interrupt") {
     reply({});

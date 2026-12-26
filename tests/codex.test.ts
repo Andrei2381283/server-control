@@ -102,11 +102,14 @@ describe("provider configuration", () => {
       let db = new Store(path);
       expect(db.getSession("cursor")).toEqual({ agentId: "cursor-old", chatId: 1 });
       db.saveSession("codex", { agentId: "codex-new", chatId: 1 });
+      db.saveCodexModel({ model: "first", effort: "medium" });
+      db.saveCodexModel({ model: "second", effort: "high" });
       db.clearSession("cursor");
       db.close();
       db = new Store(path);
       expect(db.getSession("cursor")).toBeUndefined();
       expect(db.getSession("codex")?.agentId).toBe("codex-new");
+      expect(db.getCodexModel()).toEqual({ model: "second", effort: "high" });
       db.close();
     } finally {
       await rm(folder, { recursive: true, force: true });
@@ -115,6 +118,47 @@ describe("provider configuration", () => {
 });
 
 describe("Codex over stdio", () => {
+  it("lists visible models across pages and uses the IDs and supported picker efforts", async () => {
+    const proxy = "http://proxy.example:1234";
+    const { session } = fixture({ TELEGRAM_HTTP_PROXY: proxy });
+    expect(await session.listModels(1)).toEqual([
+      { model: "first", displayName: "Model first", efforts: ["low", "medium", "high", "xhigh"] },
+      { model: "second", displayName: "Model second", efforts: ["medium", "xhigh"] },
+    ]);
+    expect(vi.mocked(spawn).mock.lastCall?.[2]).toMatchObject({ env: { HTTPS_PROXY: proxy } });
+  });
+
+  it("offers a ChatGPT login when listing models without a session", async () => {
+    vi.stubEnv("TEST_CODEX_LOGIN", "required");
+    const { session, login } = fixture();
+    expect(await session.listModels(1)).toBeUndefined();
+    expect(login.invite).toHaveBeenCalledWith(1, "https://auth.openai.com/codex/device", "TEST-1");
+  });
+
+  it("applies the saved model to the next turn in the same thread, on resume, and after /new", async () => {
+    const { session, out } = fixture({ CODEX_MODEL: "configured" });
+    const lastAnswer = (output = out) => JSON.parse(output.sendMarkdown.mock.lastCall![0]);
+
+    await session.prompt(1, "Settings");
+    expect(lastAnswer()).toEqual({
+      threadId: "test-thread", threadMethod: "thread/start", threadModel: "configured",
+    });
+
+    store!.saveCodexModel({ model: "second", effort: "high" });
+    await session.prompt(1, "Settings");
+    const selection = { threadId: "test-thread", model: "second", effort: "high" };
+    expect(lastAnswer()).toEqual({ ...selection, threadMethod: "thread/start", threadModel: "configured" });
+    expect(session.status).toContain("Модель — second\nEffort — high");
+
+    await session.close();
+    const resumed = fixture({ CODEX_MODEL: "configured" });
+    await resumed.session.prompt(1, "Settings");
+    expect(lastAnswer(resumed.out)).toEqual({ ...selection, threadMethod: "thread/resume", threadModel: "second" });
+    await resumed.session.reset(1);
+    await resumed.session.prompt(1, "Settings");
+    expect(lastAnswer(resumed.out)).toEqual({ ...selection, threadMethod: "thread/start", threadModel: "second" });
+  });
+
   it("reports an unavailable configured model without silently selecting another", async () => {
     const { session, out } = fixture({ CODEX_MODEL: "inaccessible-model" });
     await session.prompt(1, "Normal");
