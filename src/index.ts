@@ -6,9 +6,11 @@ import { TelegramGateway } from "./bot.js";
 import { CodexSession } from "./codex-session.js";
 import type { AgentOutput, AgentSession } from "./session.js";
 import { ApprovalBroker } from "./approval.js";
+import { telegramErrorFormatter } from "./telegram-errors.js";
 
 const config = loadConfig();
 const logger = new Logger(config.logLevel);
+const errorFields = telegramErrorFormatter(config);
 const store = new Store(join(config.dataDir, "state.sqlite"));
 const providerName = config.provider === "codex" ? "Codex" : "Cursor";
 
@@ -104,6 +106,7 @@ broker.setNotifier((id, command, cwd) => {
 });
 
 async function main(): Promise<void> {
+  logger.info("Starting service", { provider: config.provider, pid: process.pid });
   if (config.provider === "cursor") {
     const installer = new URL("../scripts/install-cursor-hook.mjs", import.meta.url).href;
     await import(installer);
@@ -114,28 +117,41 @@ async function main(): Promise<void> {
     try {
       await telegram.finishLogin(stale.chatId, stale.messageId, "Предыдущая попытка входа завершилась.", Boolean(codex));
       store.clearLoginMessage(stale.chatId, stale.messageId);
-    } catch { logger.warn("Could not clear previous Codex login message"); }
+    } catch (error) {
+      logger.warn("Could not clear previous Codex login message", errorFields(error));
+    }
   }
-  await telegram.start();
-  void codex?.login().catch(() => logger.warn("Could not send Codex startup notice"));
+  if (shuttingDown) return;
+  const polling = telegram.start();
+  void codex?.login().catch((error) => logger.warn("Could not send Codex startup notice", errorFields(error)));
+  await polling;
 }
 
 let shuttingDown = false;
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info("Stopping service", { signal });
-  const deadline = setTimeout(() => process.exit(0), 8_000);
+  const deadline = setTimeout(() => {
+    logger.warn("Service shutdown timed out");
+    process.exit(exitCode);
+  }, 8_000);
   broker.denyAll();
-  await Promise.allSettled([session.close(), telegram.stop(), broker.stop()]);
+  const operations = ["agent session", "Telegram polling", "approval broker"];
+  const results = await Promise.allSettled([session.close(), telegram.stop(), broker.stop()]);
+  for (const [index, result] of results.entries()) {
+    if (result.status === "rejected") {
+      logger.warn("Service shutdown step failed", { operation: operations[index], ...errorFields(result.reason) });
+    }
+  }
   clearTimeout(deadline);
   store.close();
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 void main().catch((error) => {
-  logger.error("Could not start service", { error: String(error) });
-  process.exit(1);
+  logger.error("Service failed", errorFields(error));
+  void shutdown("service failure", 1);
 });

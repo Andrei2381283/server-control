@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
+import { Bot, Context, GrammyError, InlineKeyboard, InputFile } from "grammy";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import type { ApprovalDetails } from "./approval.js";
 import { codexEffortLabels, formatCodexModel, type CodexEffort, type CodexModel, type CodexModelChoice } from "./codex-model.js";
 import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
+import { telegramErrorFormatter, telegramSignal, type TelegramErrorFields } from "./telegram-errors.js";
+import { TelegramPolling } from "./telegram-polling.js";
 
 export type BotHandlers = {
   onAuthorizedChat?: (chatId: number) => void;
@@ -34,6 +36,8 @@ type ModelMenu = {
 
 export class TelegramGateway {
   public readonly bot: Bot;
+  private readonly polling: TelegramPolling;
+  private readonly errorFields: TelegramErrorFields;
   private readonly sendingApprovalDetails = new Set<string>();
   private modelMenu?: ModelMenu;
 
@@ -42,13 +46,34 @@ export class TelegramGateway {
     private readonly logger: Logger,
     handlers: BotHandlers,
   ) {
-    this.bot = new Bot(config.telegramToken, config.telegramHttpProxy ? {
+    this.bot = new Bot(config.telegramToken, {
       client: {
-        baseFetchConfig: {
+        timeoutSeconds: 60,
+        baseFetchConfig: config.telegramHttpProxy ? {
           agent: new HttpsProxyAgent(config.telegramHttpProxy),
-        },
+        } : undefined,
       },
-    } : undefined);
+    });
+    this.errorFields = telegramErrorFormatter(config);
+    this.polling = new TelegramPolling(this.bot, logger, this.errorFields);
+    this.bot.api.config.use(async (next, method, payload, signal) => {
+      // The polling loop logs these requests with their retry and recovery state.
+      if (method === "getUpdates" || method === "getMe" || method === "deleteWebhook") {
+        return next(method, payload, signal);
+      }
+      const start = performance.now();
+      const failed = (error: unknown) => this.logger.warn("Telegram API request failed", {
+        method, durationMs: Math.round(performance.now() - start), ...this.errorFields(error),
+      });
+      try {
+        const result = await next(method, payload, signal);
+        if (!result.ok) failed(new GrammyError(method, result, method, payload));
+        return result;
+      } catch (error) {
+        failed(error);
+        throw error;
+      }
+    });
     if (config.telegramHttpProxy) {
       const proxy = new URL(config.telegramHttpProxy);
       this.logger.info("Telegram API uses HTTP proxy", { host: proxy.host });
@@ -61,15 +86,18 @@ export class TelegramGateway {
         });
         return;
       }
+      this.logger.debug("Telegram update accepted", { updateId: ctx.update.update_id, chatId: ctx.chat!.id });
       handlers.onAuthorizedChat?.(ctx.chat!.id);
       await next();
     });
 
-    this.bot.command("start", async (ctx) => {
-      const name = config.provider === "codex" ? "Codex" : "Cursor";
-      const codexCommands = config.provider === "codex" ? "\n/login — вход в ChatGPT\n/model — выбрать модель и Effort" : "";
-      await this.retry("start reply", () => ctx.reply(name + " Agent. Отправьте задачу текстом.\n/new — новая сессия\n/status — состояние\n/cancel — отменить текущую задачу" + codexCommands));
-      void this.runUpdate("start check", async () => { await handlers.onStart?.(ctx.chat.id); });
+    this.bot.command("start", (ctx) => {
+      void this.runUpdate("start", async () => {
+        const name = config.provider === "codex" ? "Codex" : "Cursor";
+        const codexCommands = config.provider === "codex" ? "\n/login — вход в ChatGPT\n/model — выбрать модель и Effort" : "";
+        await this.retry("start reply", () => ctx.reply(name + " Agent. Отправьте задачу текстом.\n/new — новая сессия\n/status — состояние\n/cancel — отменить текущую задачу" + codexCommands));
+        await handlers.onStart?.(ctx.chat.id);
+      });
     });
     if (handlers.onLogin) {
       const login = handlers.onLogin;
@@ -143,18 +171,14 @@ export class TelegramGateway {
     this.bot.on("message:text", (ctx) => {
       void this.runUpdate("prompt", () => handlers.onPrompt(ctx.chat.id, ctx.message.text));
     });
-    this.bot.catch((error) => this.logger.error("Telegram update failed", { error: String(error.error) }));
   }
 
-  public async start(): Promise<void> {
-    await this.retry("deleteWebhook", () => this.bot.api.deleteWebhook({ drop_pending_updates: false }));
-    void this.bot.start({
-      onStart: (info) => this.logger.info("Telegram bot started", { username: info.username }),
-    });
+  public start(): Promise<void> {
+    return this.polling.start();
   }
 
   public async stop(): Promise<void> {
-    await this.bot.stop();
+    await this.polling.stop();
   }
 
   private async openModelMenu(chatId: number, handlers: BotHandlers["codexModels"]): Promise<void> {
@@ -224,7 +248,7 @@ export class TelegramGateway {
       try {
         handlers.save({ model: model.model, effort });
       } catch (error) {
-        this.logger.error("Could not save Codex model", { error: String(error) });
+        this.logger.error("Could not save Codex model", this.errorFields(error));
         await this.sendText(menu.chatId, "Не удалось сохранить настройки Codex. Попробуйте ещё раз.");
         return;
       }
@@ -337,10 +361,15 @@ export class TelegramGateway {
   }
 
   private async runUpdate(operation: string, action: () => Promise<void>): Promise<void> {
+    const start = performance.now();
+    this.logger.debug("Telegram update action started", { operation });
     try {
       await action();
+      this.logger.debug("Telegram update action completed", { operation, durationMs: Math.round(performance.now() - start) });
     } catch (error) {
-      this.logger.error("Telegram update action failed", { operation, error: String(error) });
+      this.logger.error("Telegram update action failed", {
+        operation, durationMs: Math.round(performance.now() - start), ...this.errorFields(error),
+      });
     }
   }
 
@@ -353,16 +382,20 @@ export class TelegramGateway {
     let lastError: unknown;
     for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
       try {
-        return await request();
+        const result = await request();
+        if (attempt > 0) this.logger.info("Telegram API request recovered", { operation, attempt: attempt + 1 });
+        return result;
       } catch (error) {
         lastError = error;
-        const delay = retryDelaysMs[attempt];
-        if (delay === undefined || !shouldRetry(error)) break;
-        this.logger.warn("Telegram API request failed; retrying", {
+        if (attempt === retryDelaysMs.length || !shouldRetry(error)) break;
+        if (error instanceof GrammyError && error.error_code < 500 && error.error_code !== 429) break;
+        const retryAfter = error instanceof GrammyError && error.error_code === 429
+          ? error.parameters.retry_after : undefined;
+        const delay = retryAfter === undefined ? retryDelaysMs[attempt]! : retryAfter * 1_000;
+        this.logger.warn("Telegram API request retry scheduled", {
           operation,
-          attempt: attempt + 1,
+          nextAttempt: attempt + 2,
           retryInSeconds: delay / 1_000,
-          error: String(error),
         });
         await wait(delay);
       }
@@ -408,8 +441,7 @@ function loginKeyboard(retry: boolean): InlineKeyboard {
 }
 
 function telegramDeadline(ms: number): Parameters<Bot["api"]["sendMessage"]>[3] {
-  // grammY's types use the AbortController polyfill, but its API also accepts native signals at runtime.
-  return AbortSignal.timeout(ms) as unknown as Parameters<Bot["api"]["sendMessage"]>[3];
+  return telegramSignal(AbortSignal.timeout(ms));
 }
 
 function isTelegramParseError(error: unknown): boolean {
